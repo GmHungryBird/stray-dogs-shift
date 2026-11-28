@@ -116,7 +116,11 @@
   .code-C{background:var(--c-bg);color:var(--c-fg);border-color:var(--c-bd)}
   .code-AL{background:var(--al-bg);color:var(--al-fg);border-color:var(--al-bd)}
   .code-OFF{background:var(--off-bg);color:var(--off-fg);border-color:var(--off-bd)}
+  .code-C2{background:#cfe7f3;color:#1d5f80;border-color:#a9d0e4}
+  .code-S{background:#fde4e4;color:#a12b2b;border-color:#f3c2c2}
+  .code-I{background:#f6e9dc;color:#8a4d14;border-color:#ead0b5}
   .code-X{background:transparent;color:var(--off-fg);border-color:transparent}
+  [hidden]{display:none!important}
 
   /* ---------- personal detail ---------- */
   tr.detail td{background:#fbfaf6;border-bottom:1px solid var(--line);padding:0}
@@ -236,7 +240,7 @@ const CONFIG = {
      Ambil bagian setelah /d/e/ dan sebelum /pubhtml. */
   publishedId: "2PACX-1vTDzPCqGGc014yhb3HavYNYXE9wJKaXbkkV4SZYohMulYsRi2q2tHmXBUOI2TdwEE6ASQ2ikc1X8fPG",
   tabs: { foh: "FOH_BAR", kitchen: "KITCHEN" },
-  year: 2026,                  // dipakai untuk deteksi "hari ini"
+  year: 2026,                  // tidak dipakai lagi — tahun dideteksi otomatis
   /* Minggu depan yang belum mulai:
      "filled" = tampil hanya kalau sudah ada shift terisi (disarankan)
      "never"  = sembunyikan semua minggu yang belum mulai
@@ -249,22 +253,32 @@ const LEGENDS = {
   foh: [
     {code:"M",  label:"Morning 06.00–14.00"},
     {code:"MD", label:"Middle 09.00–17.00"},
-    {code:"A",  label:"Afternoon 14.00–22.00"},
+    {code:"AF", label:"Afternoon 14.00–22.00"},
     {code:"OFF",label:"Libur"},
     {code:"AL", label:"Annual Leave"},
+    {code:"S",  label:"Sakit"},
+    {code:"I",  label:"Izin"},
   ],
   kitchen: [
     {code:"M",  label:"Morning 06.00–14.00"},
-    {code:"MD", label:"Middle 08.00–16.00"},
-    {code:"C",  label:"Closing 10.00–18.00"},
+    {code:"MD", label:"Middle 10.00–18.00"},
+    {code:"C1", label:"Closing 10.00–18.00"},
+    {code:"C2", label:"Closing 13.00–21.00"},
     {code:"OFF",label:"Libur"},
     {code:"AL", label:"Annual Leave"},
+    {code:"S",  label:"Sakit"},
+    {code:"I",  label:"Izin"},
   ]
 };
 const TIMES = {
-  foh:     {M:"06.00–14.00", MD:"09.00–17.00", A:"14.00–22.00"},
-  kitchen: {M:"06.00–14.00", MD:"08.00–16.00", C:"10.00–18.00"}
+  foh:     {M:"06.00–14.00", MD:"09.00–17.00", AF:"14.00–22.00", A:"14.00–22.00"},
+  kitchen: {M:"06.00–14.00", MD:"10.00–18.00", C1:"10.00–18.00", C2:"13.00–21.00", C:"10.00–18.00"}
 };
+const LABELS = {AL:"Annual Leave", OFF:"Libur", S:"Sakit", I:"Izin"};
+/* Kode lama → kelas warna yang sama */
+const CODE_CLASS = {M:"M", MD:"MD", A:"A", AF:"A", C:"C", C1:"C", C2:"C2",
+                    AL:"AL", OFF:"OFF", S:"S", I:"I"};
+function codeClass(c){ return CODE_CLASS[c] ? "code-"+CODE_CLASS[c] : "code-X"; }
 
 /* ============== DATA CONTOH (fallback tanpa sheet) ============== */
 const DEMO = {
@@ -335,7 +349,20 @@ function todayKey(){
 }
 function dayName(dm){
   const [d,m] = dm.split("/").map(Number);
-  return DAYNAMES[new Date(CONFIG.year, m-1, d).getDay()];
+  return DAYNAMES[new Date(yearFor(m), m-1, d).getDay()];
+}
+/* Tahun ditebak dari bulan relatif ke hari ini, supaya jadwal Januari
+   yang dibuat di bulan Desember otomatis dianggap tahun depan */
+function yearFor(m){
+  const now = new Date();
+  const diff = (m-1) - now.getMonth();
+  if(diff < -6) return now.getFullYear()+1;
+  if(diff > 6)  return now.getFullYear()-1;
+  return now.getFullYear();
+}
+function weekStart(w){
+  const [d,m] = w.dates[0].split("/").map(Number);
+  return new Date(yearFor(m), m-1, d);
 }
 /* Kelompokkan minggu ke bulan — bulan diambil dari tanggal pertama blok,
    urutan mengikuti urutan blok di spreadsheet */
@@ -343,7 +370,7 @@ function groupByMonth(weeks){
   const groups = [];
   weeks.forEach(w=>{
     const m = Number(w.dates[0].split("/")[1]);
-    const label = (MONTHS_ID[m-1]||"Bulan") + " " + CONFIG.year;
+    const label = (MONTHS_ID[m-1]||"Bulan") + " " + yearFor(m);
     let g = groups[groups.length-1];
     if(!g || g.label!==label){ g = {label, weeks:[]}; groups.push(g); }
     g.weeks.push(w);
@@ -363,8 +390,7 @@ function curWeek(){ return state.groups[state.monthIdx].weeks[state.weekIdx]; }
 
 /* Minggu tampil jika sudah mulai, atau (sesuai CONFIG.showFuture) sudah terisi */
 function weekVisible(w){
-  const [d,m] = w.dates[0].split("/").map(Number);
-  const start = new Date(CONFIG.year, m-1, d);
+  const start = weekStart(w);
   const now = new Date(); now.setHours(0,0,0,0);
   if(start <= now) return true;
   if(CONFIG.showFuture === "always") return true;
@@ -398,12 +424,11 @@ function renderWeeks(){
 function renderLegend(){
   const el = document.getElementById("legend");
   el.innerHTML = LEGENDS[state.div].map(l=>
-    `<span class="lg"><b class="code-${l.code}">${l.code}</b>${l.label}</span>`).join("");
+    `<span class="lg"><b class="${codeClass(l.code)}">${l.code}</b>${l.label}</span>`).join("");
 }
 function chip(code){
   const c = (code||"").toUpperCase().trim();
-  const known = ["M","MD","A","C","AL","OFF"];
-  const cls = known.includes(c) ? "code-"+c : "code-X";
+  const cls = codeClass(c);
   return `<span class="chip ${cls}">${c||"–"}</span>`;
 }
 function renderGrid(){
@@ -420,7 +445,7 @@ function renderGrid(){
       const [name,pos,...shifts] = r;
       const rows = shifts.map((s,si)=>{
         const c=(s||"").toUpperCase().trim();
-        const time = times[c] ? times[c] : (c==="AL"?"Annual Leave":c==="OFF"?"Libur":"–");
+        const time = times[c] ? times[c] : (LABELS[c] || "–");
         const t = w.dates[si]===tk ? " today":"";
         return `<div class="row${t}"><span class="day">${dayName(w.dates[si])} ${w.dates[si]}</span>
                 <span>${chip(s)}</span><span class="time">${time}</span></div>`;
@@ -486,7 +511,7 @@ function splitWeeks(b){
   const cuts = [0];
   for(let i=1; i<b.dates.length; i++){
     const [d,m] = b.dates[i].split("/").map(Number);
-    if(new Date(CONFIG.year, m-1, d).getDay() === 1) cuts.push(i);
+    if(new Date(yearFor(m), m-1, d).getDay() === 1) cuts.push(i);
   }
   cuts.push(b.dates.length);
   const out = [];
@@ -628,17 +653,29 @@ function autoTabs(){
   const now = new Date();
   const yy = String(now.getFullYear() % 100).padStart(2,"0");
   const yyPrev = String(new Date(now.getFullYear(), now.getMonth()-1, 1).getFullYear() % 100).padStart(2,"0");
+  const next = new Date(now.getFullYear(), now.getMonth()+1, 1);
+  const yyNext = String(next.getFullYear() % 100).padStart(2,"0");
   const prevMonth = MONTHS_ID[(now.getMonth()+11)%12];
   const curMonth  = MONTHS_ID[now.getMonth()];
-  // pola tab: "Agustus26". Sertakan juga varian tanpa tahun sebagai cadangan.
-  return [prevMonth+yyPrev, curMonth+yy, prevMonth, curMonth];
+  const nextMonth = MONTHS_ID[next.getMonth()];
+  // pola tab: "Agustus26". Bulan depan ikut dibaca supaya jadwal minggu
+  // depan yang sudah dibuat di tab bulan berikutnya langsung muncul.
+  // Varian tanpa tahun disertakan sebagai cadangan.
+  return [prevMonth+yyPrev, curMonth+yy, nextMonth+yyNext, prevMonth, curMonth, nextMonth];
 }
 /* Buang minggu dengan rentang tanggal yang sama persis, simpan kemunculan TERAKHIR
    (data yang difetch belakangan dianggap lebih baru/lebih dipercaya) */
+function filledCount(w){
+  return w.rows.reduce((n,r)=> n + r.slice(2).filter(s=>s && String(s).trim()).length, 0);
+}
 function dedupeWeeks(weeks){
   const map = new Map();
-  weeks.forEach(w => map.set(w.dates.join(","), w));
-  return Array.from(map.values());
+  weeks.forEach(w => {
+    const k = w.dates.join(",");
+    const old = map.get(k);
+    if(!old || filledCount(w) >= filledCount(old)) map.set(k, w);
+  });
+  return Array.from(map.values()).sort((a,b)=> weekStart(a) - weekStart(b));
 }
 async function loadData(){
   if(cache) return cache;
